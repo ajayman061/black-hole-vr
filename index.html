@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>الثقب الأسود</title>
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#f6e7cf;font-family:Tahoma,sans-serif}
+canvas{touch-action:none}
+#ui{position:fixed;inset:auto 0 24px 0;text-align:center;padding:0 16px}
+button{font:inherit;font-size:20px;padding:14px 32px;border:1px solid #ffb45a;background:#000c;color:inherit;border-radius:40px}
+p{font-size:14px;text-shadow:0 0 6px #000}
+</style>
+</head>
+<body>
+<div id="ui"><button id="go" disabled>جاري التحقق…</button>
+<p>في النظارة: يكفي يد واحدة: العصا للطيران، والزناد للتسريع، ومع الضغط على زر القبضة للصعود والنزول والدوران. هنا: اسحب للنظر.</p></div>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script>
+const S = 20; // metres per black-hole radius
+const renderer = new THREE.WebGLRenderer({antialias:false, powerPreference:'high-performance'});
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local');
+const Q = Math.min(Math.max(parseFloat(new URLSearchParams(location.search).get("q")) || 1.1, 0.6), 1.4);
+renderer.xr.setFramebufferScaleFactor(Q); // ?q= in the link: higher = sharper, lower = smoother
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 5000);
+const rig = new THREE.Group();
+rig.position.set(0, 2.2*S, 18*S);
+rig.add(camera);
+scene.add(rig);
+
+const sky = new THREE.Mesh(new THREE.SphereGeometry(1500, 48, 32), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  uniforms: {time:{value:0}, S:{value:S}},
+  vertexShader: `
+    varying vec3 w;
+    void main(){
+      w = (modelMatrix*vec4(position,1.)).xyz;
+      gl_Position = projectionMatrix*viewMatrix*vec4(w,1.);
+    }`,
+  fragmentShader: `
+    precision highp float;
+    uniform float time, S;
+    varying vec3 w;
+    float hash(vec3 p){ p=fract(p*.3183+.1); p*=17.; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
+    float noise(vec3 x){
+      vec3 i=floor(x), f=fract(x); f=f*f*(3.-2.*f);
+      return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x), mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+                 mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x), mix(hash(i+vec3(0,1,1)),hash(i+vec3(1)),f.x),f.y), f.z);
+    }
+    vec3 layer(vec3 d, float n, float cut_, float power){
+      vec3 q=d*n, c=floor(q);
+      float h=hash(c);
+      float pt=step(cut_,h)*smoothstep(.4,.0,length(fract(q)-.5));
+      return pt*mix(vec3(.65,.78,1),vec3(1,.84,.62),fract(h*91.))*power*(.3+fract(h*37.));
+    }
+    vec3 stars(vec3 d){
+      float k=dot(d,normalize(vec3(.3,1,.2))); float band=exp(-9.*k*k);
+      float dust=noise(d*4.)*.6+noise(d*11.)*.3+noise(d*29.)*.15;
+      vec3 neb=mix(vec3(.03,.035,.07),vec3(.11,.075,.06),noise(d*6.))*band*dust*dust;
+      return layer(d,190.,.982,1.3)+layer(d,70.,.992,2.4)+layer(d,320.,.97-band*.02,.55)+neb;
+    }
+    void main(){
+      vec3 p=cameraPosition/S, v=normalize(w-cameraPosition);
+      float b=dot(p,v), c=dot(p,p)-196.;
+      if(c>0.){
+        float q=b*b-c;
+        if(q<0.||b>0.){ gl_FragColor=vec4(stars(v),1); return; }
+        p+=v*(-b-sqrt(q));
+      }
+      vec3 L=cross(p,v); float h2=dot(L,L);
+      vec3 col=vec3(0); float a=0.; bool out_=false;
+      for(int i=0;i<90;i++){
+        float r=length(p);
+        if(r<1.02) break;
+        if(r>14.5 && dot(p,v)>0.){ out_=true; break; }
+        float dt=max(.07,.11*(r-1.));
+        v+=-1.5*h2*p/pow(r,5.)*dt;
+        vec3 n=p+v*dt;
+        float rd=length(p.xz);
+        if(rd>2.4 && rd<12.) col+=(1.-a)*vec3(1,.55,.22)*dt*exp(-5.*abs(p.y))*1.1/(rd*rd);
+        if(p.y*n.y<0.){
+          vec3 x=mix(p,n,p.y/(p.y-n.y));
+          float d=length(x.xz);
+          if(d>2.4 && d<12.){
+            float g=atan(x.z,x.x)+time*.18+7./d;
+            vec2 o=vec2(cos(g),sin(g));
+            float t=noise(vec3(o*1.6,d*2.2))*.45+noise(vec3(o*2.5,d*7.))*.35+noise(vec3(o*5.,d*19.))*.2;
+            t=smoothstep(.22,.8,t);
+            float edge=smoothstep(2.4,2.9,d)*(1.-smoothstep(6.5,12.,d));
+            float heat=clamp((8.-d)/5.4,0.,1.);
+            vec3 hot=mix(vec3(.75,.16,.03),vec3(1,.55,.18),smoothstep(0.,.5,heat));
+            hot=mix(hot,vec3(1,.95,.86),smoothstep(.5,1.,heat));
+            float dop=1.+.4*dot(normalize(vec3(-x.z,0,x.x)),-normalize(v));
+            float al=clamp(edge*(.25+1.1*t),0.,1.);
+            col+=(1.-a)*al*hot*(.3+2.4*t*t+1.2*heat*heat)*dop*1.3;
+            a+=(1.-a)*al;
+            if(a>.98) break;
+          }
+        }
+        p=n;
+      }
+      if(out_) col+=(1.-a)*stars(normalize(v));
+      vec3 m=col*.85; gl_FragColor=vec4(clamp((m*(2.51*m+.03))/(m*(2.43*m+.59)+.14),0.,1.),1);
+    }`
+}));
+sky.renderOrder = -1;
+sky.frustumCulled = false;
+scene.add(sky);
+
+const light = new THREE.PointLight(0xffc48a, 1.6, 0, 0);
+scene.add(light, new THREE.AmbientLight(0x334466, 0.5));
+
+function hash3(x,y,z){ const h = Math.sin(x*127.1+y*311.7+z*74.7)*43758.5453; return h-Math.floor(h); }
+function noise3(x,y,z){
+  const i=Math.floor(x), j=Math.floor(y), k=Math.floor(z), ease=t=>t*t*(3-2*t), mix=(a,b,t)=>a+(b-a)*t;
+  const u=ease(x-i), v=ease(y-j), w=ease(z-k);
+  const at=c=>mix(mix(hash3(i,j,k+c),hash3(i+1,j,k+c),u), mix(hash3(i,j+1,k+c),hash3(i+1,j+1,k+c),u), v);
+  return mix(at(0),at(1),w);
+}
+const fbm=(x,y,z)=>{ let s=0, a=0.5, f=1; for(let o=0;o<6;o++){ s+=a*noise3(x*f,y*f,z*f); a*=0.5; f*=2.1; } return s; };
+function planetTexture(colors, bands){
+  const c = document.createElement('canvas'); c.width = 768; c.height = 384;
+  const g = c.getContext('2d'), img = g.createImageData(768, 384);
+  const rgb = colors.map(h => [1,3,5].map(i => parseInt(h.slice(i,i+2),16)));
+  const seed = Math.random()*100;
+  for(let py=0; py<384; py++) for(let px=0; px<768; px++){
+    const th = py/384*Math.PI, ph = px/768*Math.PI*2;
+    const x = Math.sin(th)*Math.cos(ph)*2.5+seed, y = Math.cos(th)*2.5, z = Math.sin(th)*Math.sin(ph)*2.5;
+    let n = fbm(x, bands ? y*4 : y, z);
+    if(bands) n = fbm(seed, y*3 + n*1.6, 0);
+    const t = Math.max(0, Math.min(0.999, (n-0.3)*2.4))*(rgb.length-1), i = Math.floor(t);
+    const grain = 0.82 + 0.36*fbm(x*6, y*6, z*6), o = (py*768+px)*4;
+    for(let k=0;k<3;k++) img.data[o+k] = (rgb[i][k] + (rgb[i+1][k]-rgb[i][k])*(t-i))*grain;
+    img.data[o+3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  return new THREE.CanvasTexture(c);
+}
+function planet(radius, pos, colors, ring){
+  const m = new THREE.Mesh(new THREE.SphereGeometry(radius, 64, 48),
+    new THREE.MeshStandardMaterial({map: planetTexture(colors, ring), roughness: 1, bumpScale: 0.3}));
+  m.position.set(...pos);
+  m.add(new THREE.Mesh(new THREE.SphereGeometry(radius*1.035, 64, 48), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    uniforms: {tint: {value: new THREE.Color(colors[1])}},
+    vertexShader: 'varying vec3 n,e; void main(){ vec4 w=modelMatrix*vec4(position,1.); n=normalize(mat3(modelMatrix)*normal); e=cameraPosition-w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }',
+    fragmentShader: 'uniform vec3 tint; varying vec3 n,e; void main(){ float f=1.-abs(dot(normalize(n),normalize(e))); gl_FragColor=vec4(tint*1.4, pow(f,3.)*(1.-smoothstep(.85,1.,f))*1.6); }'
+  })));
+  if(ring){
+    for(let k=0;k<14;k++){
+      const band = new THREE.Mesh(new THREE.RingGeometry(radius*(1.4+k*0.065), radius*(1.455+k*0.065), 128),
+        new THREE.MeshBasicMaterial({color:0xb5a488, side:THREE.DoubleSide, transparent:true, depthWrite:false, opacity:0.08+Math.random()*0.4}));
+      band.rotation.x = -1.35;
+      m.add(band);
+    }
+  }
+  scene.add(m);
+  return m;
+}
+const planets = [
+  planet(16, [-150, 30, 200], ['#c9a06a','#8d6040','#e8d2a8'], true),
+  planet(9, [110, 10, 250], ['#1f5f9e','#2e86c1','#d8e8f0']),
+  planet(4, [-30, 38, 320], ['#8a4a34','#b5654a','#5e3124']),
+  planet(24, [320, -60, 60], ['#6d5a8c','#9d86b8','#4a3d66']),
+  planet(30, [-480, 90, -180], ['#2f7d6d','#72b5a4','#1d4a45'], true),
+  planet(12, [200, 120, -420], ['#b33a2b','#d9764a','#6e241c']),
+  planet(20, [60, -160, 520], ['#c7c2b8','#8f8a80','#e6e2da'])
+];
+
+// dust around the traveller so that motion can be felt
+const dustPos = new Float32Array(1500*3).map(() => (Math.random()-0.5)*200);
+const dustGeo = new THREE.BufferGeometry();
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
+const dust = new THREE.Points(dustGeo, new THREE.PointsMaterial({color:0xaab4cc, size:0.25, transparent:true, opacity:0.7}));
+dust.frustumCulled = false;
+scene.add(dust);
+function wrapDust(){
+  const c = [rig.position.x, rig.position.y, rig.position.z];
+  for(let i=0; i<dustPos.length; i++){
+    const d = dustPos[i] - c[i%3];
+    if(Math.abs(d) > 100) dustPos[i] -= Math.round(d/200)*200;
+  }
+  dustGeo.attributes.position.needsUpdate = true;
+}
+
+// look by dragging outside VR
+let drag = null;
+camera.rotation.order = 'YXZ';
+renderer.domElement.onpointerdown = e => drag = [e.clientX, e.clientY];
+onpointerup = onpointercancel = () => drag = null;
+onpointermove = e => {
+  if(!drag || renderer.xr.isPresenting) return;
+  camera.rotation.y += (e.clientX-drag[0])*0.004;
+  camera.rotation.x += (e.clientY-drag[1])*0.004;
+  drag = [e.clientX, e.clientY];
+};
+onresize = () => {
+  if(renderer.xr.isPresenting) return;
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+};
+
+const go = document.getElementById('go');
+const fail = () => go.textContent = 'VR غير متاح هنا، افتح الرابط من متصفح النظارة';
+if(navigator.xr){
+  navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+    if(!ok) return fail();
+    go.textContent = 'ادخل VR'; go.disabled = false;
+  }).catch(fail);
+} else fail();
+go.onclick = async () => {
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr');
+    camera.rotation.set(0,0,0);
+    await renderer.xr.setSession(session);
+    renderer.xr.setFoveation(0.2);
+  } catch(e) { go.textContent = 'تعذّر دخول VR، حاول مرة ثانية'; }
+};
+
+const clock = new THREE.Clock(), head = new THREE.Vector3(), side = new THREE.Vector3(), Y = new THREE.Vector3(0,1,0);
+const dead = v => Math.abs(v || 0) > 0.15 ? v : 0;
+function move(dt){
+  const session = renderer.xr.getSession();
+  if(!session) return;
+  for(const src of session.inputSources){
+    const ax = src.gamepad && src.gamepad.axes;
+    if(!ax) continue;
+    const x = dead(ax[2]), y = dead(ax[3]);
+    const boost = src.gamepad.buttons[0] && src.gamepad.buttons[0].pressed ? 4 : 1;
+    // same controls on either hand, so one controller is enough
+    const grip = src.gamepad.buttons[1] && src.gamepad.buttons[1].pressed;
+    if(grip){
+      rig.position.y -= y*30*boost*dt;
+      if(x){
+        rig.position.applyAxisAngle(Y, x*0.4*dt);
+        rig.rotation.y += x*0.4*dt;
+      }
+    } else {
+      renderer.xr.getCamera().getWorldDirection(head);
+      side.crossVectors(head, Y).normalize();
+      rig.position.addScaledVector(head, -y*40*boost*dt).addScaledVector(side, x*40*boost*dt);
+    }
+  }
+  rig.position.clampLength(5*S, 60*S);
+}
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  move(dt);
+  wrapDust();
+  sky.position.copy(rig.position);
+  sky.material.uniforms.time.value += dt;
+  planets.forEach((p,i) => p.rotation.y += dt*0.03*(i+1));
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
